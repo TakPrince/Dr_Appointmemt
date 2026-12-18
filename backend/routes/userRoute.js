@@ -4,17 +4,17 @@ import {
   cancelAppointment,
   getProfile,
   listAppointment,
-  loginUser,
-  registerUser,
+  sendUserOtp,
   updateProfile,
+  verifyUserOtp,
 } from "../controllers/userController.js";
 import authUser from "../middlewares/authUser.js";
 import upload from "../middlewares/multer.js";
 
 const userRouter = express.Router();
 
-userRouter.post("/register", registerUser);
-userRouter.post("/login", loginUser);
+userRouter.post("/send-otp", sendUserOtp);
+userRouter.post("/verify-otp", verifyUserOtp);
 
 userRouter.get("/get-profile", authUser, getProfile);
 userRouter.post(

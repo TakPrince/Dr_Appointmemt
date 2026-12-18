@@ -1,113 +1,130 @@
-import validator from "validator";
-import bcrypt from "bcrypt";
 import userModel from "../models/userModel.js";
+import otpModel from "../models/otpModel.js";
 import jwt from "jsonwebtoken";
 import { v2 as cloudinary } from "cloudinary";
 import doctorModel from "../models/doctorModel.js";
 import appointementModel from "../models/appointementModel.js";
+import {
+  normalizePhone,
+  isValidPhone,
+  generateOtp,
+  hashOtp,
+} from "../utils/otp.js";
 
-// Register User
-const registerUser = async (req, res) => {
+// Returns why an OTP flow is not allowed for this purpose/account pair.
+const purposeError = (purpose, userExists) => {
+  if (purpose !== "login" && purpose !== "signup") return "Invalid request";
+  if (purpose === "login" && !userExists)
+    return "No account found. Please create an account first.";
+  if (purpose === "signup" && userExists)
+    return "Account already exists. Please log in.";
+  return null;
+};
+
+// Send OTP to a phone number
+const sendUserOtp = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const phone = normalizePhone(req.body.phone);
 
-    // Validation
-    if (!name || !email || !password) {
+    if (!isValidPhone(phone)) {
       return res.status(400).json({
         success: false,
-        message: "All fields are required",
+        message: "Invalid phone number",
       });
     }
 
-    if (!validator.isEmail(email)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid email format",
-      });
+    const accountError = purposeError(
+      req.body.purpose,
+      Boolean(await userModel.findOne({ phone }))
+    );
+    if (accountError) {
+      return res.status(400).json({ success: false, message: accountError });
     }
 
-    if (password.length < 8) {
-      return res.status(400).json({
-        success: false,
-        message: "Password must be at least 8 characters",
-      });
+    const otp = generateOtp();
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+
+    await otpModel.findOneAndUpdate(
+      { phone },
+      { phone, codeHash: hashOtp(phone, otp), attempts: 0, expiresAt },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
+    // shortcut: no SMS provider is configured; OTP is logged to the server console in dev only.
+    // Wire an SMS provider here before running in production.
+    if (process.env.NODE_ENV !== "production") {
+      console.log(`[OTP] ${phone}: ${otp}`);
     }
 
-    // Check if user exists
-    const existingUser = await userModel.findOne({ email });
-    if (existingUser) {
-      return res.status(400).json({
-        success: false,
-        message: "Email already registered",
-      });
-    }
-
-    // Hash password
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
-
-    // Create user
-    const user = await userModel.create({
-      name,
-      email,
-      password: hashedPassword,
-    });
-
-    // Generate token
-    const token = jwt.sign({ id: user._id }, process.env.JWT_Secret, {
-      expiresIn: "30d",
-    });
-
-    res.status(201).json({
-      success: true,
-      token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-      },
-    });
+    res.json({ success: true, message: "OTP sent successfully" });
   } catch (error) {
-    console.error("Registration error:", error);
+    console.error("Send OTP error:", error);
     res.status(500).json({
       success: false,
-      message: "Server error during registration",
+      message: "Server error sending OTP",
     });
   }
 };
 
-// Login User
-const loginUser = async (req, res) => {
+// Verify OTP: creates an account on signup, logs in on login
+const verifyUserOtp = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const phone = normalizePhone(req.body.phone);
+    const { otp, name, purpose } = req.body;
 
-    // Validation
-    if (!email || !password) {
+    if (!isValidPhone(phone) || !otp) {
       return res.status(400).json({
         success: false,
-        message: "Email and password are required",
+        message: "Phone number and OTP are required",
       });
     }
 
-    // Find user
-    const user = await userModel.findOne({ email });
-    if (!user) {
-      return res.status(401).json({
+    const record = await otpModel.findOne({ phone });
+    if (!record || record.expiresAt < new Date() || record.attempts >= 5) {
+      return res.status(400).json({
         success: false,
-        message: "Invalid credentials",
+        message: "OTP expired or too many attempts, please request a new one",
       });
     }
 
-    // Check password
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
-      return res.status(401).json({
+    if (record.codeHash !== hashOtp(phone, String(otp))) {
+      record.attempts += 1;
+      await record.save();
+      return res.status(400).json({ success: false, message: "Invalid OTP" });
+    }
+
+    const existingUser = await userModel.findOne({ phone });
+    const accountError = purposeError(purpose, Boolean(existingUser));
+    if (accountError) {
+      return res.status(400).json({ success: false, message: accountError });
+    }
+
+    if (purpose === "signup" && (!name || !String(name).trim())) {
+      return res.status(400).json({
         success: false,
-        message: "Invalid credentials",
+        message: "Name is required to create an account",
       });
     }
 
-    // Generate token
+    await otpModel.deleteOne({ _id: record._id });
+
+    // Upsert makes concurrent first-time verifies land on a single account.
+    // Synthetic email avoids a unique-null collision on the existing email index.
+    const user =
+      purpose === "signup"
+        ? await userModel.findOneAndUpdate(
+            { phone },
+            {
+              $setOnInsert: {
+                name: String(name).trim(),
+                email: `${phone}@otp.local`,
+                phone,
+              },
+            },
+            { new: true, upsert: true }
+          )
+        : existingUser;
+
     const token = jwt.sign({ id: user._id }, process.env.JWT_Secret, {
       expiresIn: "30d",
     });
@@ -118,17 +135,19 @@ const loginUser = async (req, res) => {
       user: {
         id: user._id,
         name: user.name,
+        phone: user.phone,
         email: user.email,
       },
     });
   } catch (error) {
-    console.error("Login error:", error);
+    console.error("Verify OTP error:", error);
     res.status(500).json({
       success: false,
-      message: "Server error during login",
+      message: "Server error verifying OTP",
     });
   }
 };
+
 
 // Get User Profile
 const getProfile = async (req, res) => {
@@ -353,8 +372,9 @@ const cancelAppointment = async (req, res) => {
 };
 
 export {
-  registerUser,
-  loginUser,
+  purposeError,
+  sendUserOtp,
+  verifyUserOtp,
   getProfile,
   updateProfile,
   bookAppointment,
