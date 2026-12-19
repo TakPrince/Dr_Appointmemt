@@ -10,6 +10,7 @@ import {
 } from "../controllers/userController.js";
 import authUser from "../middlewares/authUser.js";
 import upload from "../middlewares/multer.js";
+import { createPayment, verifyPayment } from "../controllers/paymentController.js";
 
 const userRouter = express.Router();
 
@@ -25,6 +26,8 @@ userRouter.post(
 );
 
 userRouter.post("/book-appointment", authUser, bookAppointment);
+userRouter.post("/create-payment", authUser, createPayment);
+userRouter.post("/verify-payment", authUser, verifyPayment);
 userRouter.get("/appointment", authUser, listAppointment);
 userRouter.post("/cancel-appointment", authUser, cancelAppointment);
 

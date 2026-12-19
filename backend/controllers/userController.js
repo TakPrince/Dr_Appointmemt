@@ -339,6 +339,7 @@ const cancelAppointment = async (req, res) => {
         _id: appointmentId,
         userId,
         cancelled: false, // Only uncancelled appointments
+        payement: false, // Paid appointments need a refund, not a cancellation
       },
       { cancelled: true },
       { new: true }

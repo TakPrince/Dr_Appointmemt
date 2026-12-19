@@ -7,6 +7,7 @@ const MyApponitment = () => {
     const { backendUrl, token, getDoctorsData } = useContext(AppContext)
 
     const [appointments, setAppointments] = useState([])
+    const [paying, setPaying] = useState(null)
     const months = [
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December"
@@ -29,6 +30,53 @@ const MyApponitment = () => {
         } catch (error) {
             console.log(error)
             toast.error(error.response?.data?.message || "Failed to load appointments")
+        }
+    }
+
+    const payOnline = async (item) => {
+        if (paying) return
+        setPaying(item._id)
+        try {
+            const { data } = await axios.post(`${backendUrl}/api/user/create-payment`,
+                { appointmentId: item._id },
+                { headers: { Authorization: `Bearer ${token}` } }
+            )
+            if (!data.success) {
+                toast.error(data.message)
+                return
+            }
+            if (data.alreadyPaid) {
+                toast.success("Payment already received")
+                getUserAppointments()
+                return
+            }
+            if (!window.Cashfree) {
+                toast.error("Payment SDK is not ready, please refresh and try again")
+                return
+            }
+            const cashfree = window.Cashfree({ mode: data.mode })
+            const result = await cashfree.checkout({
+                paymentSessionId: data.paymentSessionId,
+                redirectTarget: '_modal'
+            })
+            if (result?.error) {
+                toast.error(result.error.message || "Payment was not completed")
+                return
+            }
+            const verify = await axios.post(`${backendUrl}/api/user/verify-payment`,
+                { appointmentId: item._id },
+                { headers: { Authorization: `Bearer ${token}` } }
+            )
+            if (verify.data.success) {
+                toast.success("Payment successful")
+                getUserAppointments()
+            } else {
+                toast.error(verify.data.message)
+            }
+        } catch (error) {
+            toast.error(error.response?.data?.message || error.message)
+        } finally {
+            setPaying(null)
         }
     }
 
@@ -85,13 +133,18 @@ const MyApponitment = () => {
                             <div></div>
 
                             <div className='flex flex-col gap-2 justify-end'>
-                                {!item.cancelled && !item.isCompleted && <button className='text-sm text-stone-500 text-center sm:min-w-48 py-2 border rounded hover:bg-primary hover:text-white transition-all  duration-300'>
-                                    Pay Online
+                                {!item.cancelled && !item.isCompleted && !item.payement && <button onClick={() => payOnline(item)} disabled={paying === item._id}
+                                    className='text-sm text-stone-500 text-center sm:min-w-48 py-2 border rounded hover:bg-primary hover:text-white transition-all  duration-300 disabled:opacity-50'>
+                                    {paying === item._id ? 'Processing...' : 'Pay Online'}
                                 </button>
+                                }
+                                {item.payement && !item.cancelled && <span className='sm:min-w-48 py-2 border border-green-500 rounded text-green-500 text-center inline-block'>
+                                    Paid Online
+                                </span>
                                 }
 
                                 {
-                                    !item.cancelled && !item.isCompleted && <button onClick={() => cancelAppointment(item._id)}
+                                    !item.cancelled && !item.isCompleted && !item.payement && <button onClick={() => cancelAppointment(item._id)}
                                         className='text-sm text-stone-500 text-center sm:min-w-48 py-2 border rounded hover:bg-red-600 hover:text-white transition-all  duraction-300'>
                                         Cancel Appointement
                                     </button>
